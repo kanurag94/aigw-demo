@@ -1,0 +1,31 @@
+# MCPRoute — aggregates multiple MCP servers behind /mcp.
+# Clients see tools from all backends; the gateway routes tool calls
+# to the right one. Tools get auto-prefixed (github__list_issues, kiwi__search-flight).
+
+apiVersion: aigateway.envoyproxy.io/v1alpha1
+kind: MCPRoute
+metadata:
+  name: mcp-route
+spec:
+  parentRefs:
+    - name: mcp-demo
+      kind: Gateway
+  path: "/mcp"
+  backendRefs:
+    # GitHub MCP — filtered to issue and PR tools only
+    - name: github
+      kind: Backend
+      path: "/mcp/readonly"
+      toolSelector:
+        includeRegex:
+          - .*pull_requests?.*
+          - .*issues?.*
+      securityPolicy:
+        apiKey:
+          secretRef:
+            name: github-access-token     # injected into upstream requests
+
+    # Kiwi MCP — all tools, no auth needed
+    - name: kiwi
+      kind: Backend
+      path: "/"

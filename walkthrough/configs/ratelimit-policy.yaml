@@ -1,0 +1,71 @@
+# Token-based rate limiting per tenant.
+#
+# The trick: request cost is 0, response cost comes from metadata.
+# So "requests: 50" actually means "50 tokens" — the counter only
+# increments after the response, based on real token usage.
+
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: token-ratelimit-policy
+spec:
+  targetRefs:
+    - name: token-ratelimit
+      kind: Gateway
+  rateLimit:
+    type: Global
+    global:
+      rules:
+        # Input token limit — 50 tokens/min per tenant
+        - clientSelectors:
+            - headers:
+                - name: x-tenant-id
+                  type: Distinct       # each unique tenant-id gets own counter
+          limit:
+            requests: 50               # 50 tokens, not 50 requests
+            unit: Minute
+          cost:
+            request:
+              from: Number
+              number: 0                # free to send the request
+            response:
+              from: Metadata
+              metadata:
+                namespace: io.envoy.ai_gateway
+                key: llm_input_token   # charged by actual input tokens
+
+        # Output token limit — 100 tokens/min per tenant
+        - clientSelectors:
+            - headers:
+                - name: x-tenant-id
+                  type: Distinct
+          limit:
+            requests: 100
+            unit: Minute
+          cost:
+            request:
+              from: Number
+              number: 0
+            response:
+              from: Metadata
+              metadata:
+                namespace: io.envoy.ai_gateway
+                key: llm_output_token
+
+        # Total token limit — 120 tokens/min per tenant
+        - clientSelectors:
+            - headers:
+                - name: x-tenant-id
+                  type: Distinct
+          limit:
+            requests: 120
+            unit: Minute
+          cost:
+            request:
+              from: Number
+              number: 0
+            response:
+              from: Metadata
+              metadata:
+                namespace: io.envoy.ai_gateway
+                key: llm_total_token

@@ -1,0 +1,51 @@
+# MCP route with Keycloak OAuth protection (JWT validation via JWKS).
+# Requires: ./scripts/setup-keycloak.sh
+---
+apiVersion: aigateway.envoyproxy.io/v1alpha1
+kind: MCPRoute
+metadata:
+  name: mcp-route
+  namespace: default
+spec:
+  parentRefs:
+    - name: mcp-demo
+      kind: Gateway
+      group: gateway.networking.k8s.io
+  path: "/mcp"
+  securityPolicy:
+    oauth:
+      # Issuer must match the "iss" claim in the JWT.
+      # Keycloak tokens use the external URL (how the client reached it).
+      issuer: "http://localhost:9090/realms/master"
+      # Audience must match the "aud" claim in the JWT.
+      # Keycloak defaults to "account" for service account tokens.
+      audiences:
+        - "account"
+      # JWKS endpoint — gateway fetches public keys to verify JWT signatures.
+      # Points to Keycloak's in-cluster address (reachable from the gateway pod).
+      jwks:
+        remoteJWKS:
+          uri: http://keycloak.keycloak-system.svc.cluster.local:8080/realms/master/protocol/openid-connect/certs
+      protectedResourceMetadata:
+        resource: "http://localhost:8083/mcp"
+        scopesSupported:
+          - "openid"
+          - "profile"
+          - "email"
+  backendRefs:
+    - name: github
+      kind: Backend
+      group: gateway.envoyproxy.io
+      path: "/mcp/readonly"
+      toolSelector:
+        includeRegex:
+          - .*pull_requests?.*
+          - .*issues?.*
+      securityPolicy:
+        apiKey:
+          secretRef:
+            name: github-access-token
+    - name: kiwi
+      kind: Backend
+      group: gateway.envoyproxy.io
+      path: "/"

@@ -1,0 +1,32 @@
+# MCPRoute with Keycloak OAuth — same as the basic MCPRoute but with
+# securityPolicy.oauth added. Two layers of auth here:
+# client-facing OAuth (who can call /mcp) and per-backend API keys (upstream creds).
+
+apiVersion: aigateway.envoyproxy.io/v1alpha1
+kind: MCPRoute
+metadata:
+  name: mcp-route
+spec:
+  path: "/mcp"
+  securityPolicy:
+    oauth:
+      # Keycloak in-cluster. In production: your real IdP.
+      issuer: "http://keycloak.keycloak-system.svc.cluster.local:8080/realms/master"
+      audiences:
+        - "mcp-demo"                       # must match the OAuth client ID
+      protectedResourceMetadata:
+        resource: "http://localhost:8083/mcp"
+        scopesSupported:
+          - "openid"
+          - "profile"
+          - "email"
+  backendRefs:
+    - name: github
+      toolSelector:
+        includeRegex: [.*issues?.*, .*pull_requests?.*]
+      securityPolicy:
+        apiKey:
+          secretRef:
+            name: github-access-token      # upstream auth, separate from client OAuth
+    - name: kiwi
+      path: "/"

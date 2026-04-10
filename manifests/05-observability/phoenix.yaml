@@ -1,0 +1,57 @@
+# Phoenix (Arize AI) — LLM-aware tracing and observability.
+# OTLP on :4317, UI on :6006 (port-forward).
+---
+kind: Namespace
+apiVersion: v1
+metadata:
+  name: observability
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: phoenix
+  namespace: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: phoenix
+  template:
+    metadata:
+      labels:
+        app: phoenix
+    spec:
+      containers:
+        - name: phoenix
+          image: arizephoenix/phoenix:latest
+          ports:
+            - containerPort: 6006
+              name: ui
+            - containerPort: 4317
+              name: otlp-grpc
+          env:
+            - name: PHOENIX_WORKING_DIR
+              value: /tmp/phoenix
+            - name: PHOENIX_PORT
+              value: "6006"
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: phoenix
+  namespace: observability
+spec:
+  selector:
+    app: phoenix
+  ports:
+    - name: ui
+      port: 6006
+      targetPort: 6006
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
+  type: ClusterIP

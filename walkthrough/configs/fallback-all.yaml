@@ -1,0 +1,206 @@
+# Provider fallback — routes to a test upstream, falls back to real OpenAI when it dies.
+
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: provider-fallback
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: provider-fallback
+spec:
+  gatewayClassName: provider-fallback
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: provider-fallback
+
+---
+# Default buffer is 32KB — LLM responses easily blow past that.
+# 50MB is what the upstream project recommends for AI workloads.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: provider-fallback-buffer
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: provider-fallback
+  connection:
+    bufferLimit: 50Mi
+
+---
+# No resource limits — local demo only.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: provider-fallback
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        container:
+          resources: {}
+
+---
+# The route: match on model header, try primary first (priority 0),
+# fall back to real OpenAI (priority 1) on failure.
+apiVersion: aigateway.envoyproxy.io/v1alpha1
+kind: AIGatewayRoute
+metadata:
+  name: provider-fallback
+spec:
+  parentRefs:
+    - name: provider-fallback
+      kind: Gateway
+  rules:
+    - matches:
+        - headers:
+            - type: Exact
+              name: x-ai-eg-model      # set by AI Gateway from "model" in request body
+              value: gpt-4o-mini
+      backendRefs:
+        - name: fallback-primary        # test upstream — we kill this live
+          priority: 0
+        - name: fallback-openai         # real OpenAI
+          priority: 1
+
+---
+# Primary backend — test upstream (the one we kill during the demo)
+apiVersion: aigateway.envoyproxy.io/v1alpha1
+kind: AIServiceBackend
+metadata:
+  name: fallback-primary
+spec:
+  schema:
+    name: OpenAI
+  backendRef:
+    name: fallback-primary
+    kind: Backend
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
+  name: fallback-primary
+spec:
+  endpoints:
+    - fqdn:
+        hostname: fallback-primary.default.svc.cluster.local
+        port: 80
+
+---
+# Test upstream — scale to 0 to simulate an outage
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fallback-primary
+spec:
+  replicas: 1                          # kubectl scale deploy fallback-primary --replicas=0
+  selector:
+    matchLabels:
+      app: fallback-primary
+  template:
+    metadata:
+      labels:
+        app: fallback-primary
+    spec:
+      containers:
+        - name: testupstream
+          image: docker.io/envoyproxy/ai-gateway-testupstream:latest
+          ports:
+            - containerPort: 8080
+          env:
+            - name: TESTUPSTREAM_ID
+              value: "primary-provider"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fallback-primary
+spec:
+  selector:
+    app: fallback-primary
+  ports:
+    - port: 80
+      targetPort: 8080
+
+---
+# Fallback backend — real OpenAI
+apiVersion: aigateway.envoyproxy.io/v1alpha1
+kind: AIServiceBackend
+metadata:
+  name: fallback-openai
+spec:
+  schema:
+    name: OpenAI
+  backendRef:
+    name: fallback-openai
+    kind: Backend
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
+  name: fallback-openai
+spec:
+  endpoints:
+    - fqdn:
+        hostname: api.openai.com
+        port: 443
+
+---
+# TLS for OpenAI
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: fallback-openai-tls
+spec:
+  targetRefs:
+    - group: gateway.envoyproxy.io
+      kind: Backend
+      name: fallback-openai
+  validation:
+    wellKnownCACertificates: "System"
+    hostname: api.openai.com
+
+---
+# Injects the API key from a K8s Secret — clients never send it themselves.
+apiVersion: aigateway.envoyproxy.io/v1alpha1
+kind: BackendSecurityPolicy
+metadata:
+  name: fallback-openai-apikey
+spec:
+  targetRefs:
+    - group: aigateway.envoyproxy.io
+      kind: AIServiceBackend
+      name: fallback-openai
+  type: APIKey
+  apiKey:
+    secretRef:
+      name: fallback-openai-api-key
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: fallback-openai-api-key
+type: Opaque
+stringData:
+  apiKey: "your-openai-api-key"        # replaced by setup.sh

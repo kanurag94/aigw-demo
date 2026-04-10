@@ -1,0 +1,217 @@
+# Provider fallback demo. Primary is a test upstream; fallback is real OpenAI.
+# Kill the primary live (kubectl scale deploy fallback-primary --replicas=0)
+# to trigger failover.
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: provider-fallback
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: provider-fallback
+  namespace: default
+spec:
+  gatewayClassName: provider-fallback
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: provider-fallback
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: provider-fallback-buffer
+  namespace: default
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: provider-fallback
+  connection:
+    bufferLimit: 50Mi
+---
+apiVersion: aigateway.envoyproxy.io/v1alpha1
+kind: AIGatewayRoute
+metadata:
+  name: provider-fallback
+  namespace: default
+spec:
+  parentRefs:
+    - name: provider-fallback
+      kind: Gateway
+      group: gateway.networking.k8s.io
+  rules:
+    - matches:
+        - headers:
+            - type: Exact
+              name: x-ai-eg-model
+              value: gpt-4o-mini
+      backendRefs:
+        # Priority 0 = primary. Working initially, can be killed live.
+        - name: fallback-primary
+          priority: 0
+        # Priority 1 = fallback. Real OpenAI kicks in when primary is down.
+        - name: fallback-openai
+          priority: 1
+---
+# Primary backend — test upstream (kill it live to trigger fallback)
+apiVersion: aigateway.envoyproxy.io/v1alpha1
+kind: AIServiceBackend
+metadata:
+  name: fallback-primary
+  namespace: default
+spec:
+  schema:
+    name: OpenAI
+  backendRef:
+    name: fallback-primary
+    kind: Backend
+    group: gateway.envoyproxy.io
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
+  name: fallback-primary
+  namespace: default
+spec:
+  endpoints:
+    - fqdn:
+        hostname: fallback-primary.default.svc.cluster.local
+        port: 80
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fallback-primary
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fallback-primary
+  template:
+    metadata:
+      labels:
+        app: fallback-primary
+    spec:
+      containers:
+        - name: testupstream
+          image: docker.io/envoyproxy/ai-gateway-testupstream:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          env:
+            - name: TESTUPSTREAM_ID
+              value: "primary-provider"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fallback-primary
+  namespace: default
+spec:
+  selector:
+    app: fallback-primary
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 8080
+  type: ClusterIP
+---
+# Fallback backend — real OpenAI
+apiVersion: aigateway.envoyproxy.io/v1alpha1
+kind: AIServiceBackend
+metadata:
+  name: fallback-openai
+  namespace: default
+spec:
+  schema:
+    name: OpenAI
+  backendRef:
+    name: fallback-openai
+    kind: Backend
+    group: gateway.envoyproxy.io
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
+  name: fallback-openai
+  namespace: default
+spec:
+  endpoints:
+    - fqdn:
+        hostname: api.openai.com
+        port: 443
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: fallback-openai-tls
+  namespace: default
+spec:
+  targetRefs:
+    - group: gateway.envoyproxy.io
+      kind: Backend
+      name: fallback-openai
+  validation:
+    wellKnownCACertificates: "System"
+    hostname: api.openai.com
+---
+apiVersion: aigateway.envoyproxy.io/v1alpha1
+kind: BackendSecurityPolicy
+metadata:
+  name: fallback-openai-apikey
+  namespace: default
+spec:
+  targetRefs:
+    - group: aigateway.envoyproxy.io
+      kind: AIServiceBackend
+      name: fallback-openai
+  type: APIKey
+  apiKey:
+    secretRef:
+      name: fallback-openai-api-key
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: fallback-openai-api-key
+  namespace: default
+type: Opaque
+stringData:
+  apiKey: OPENAI_API_KEY_PLACEHOLDER
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: provider-fallback
+  namespace: default
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        container:
+          resources: {}
+  telemetry:
+    tracing:
+      samplingRate: 100
+      provider:
+        type: OpenTelemetry
+        host: phoenix.observability.svc.cluster.local
+        port: 4317

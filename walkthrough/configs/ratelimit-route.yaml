@@ -1,0 +1,27 @@
+# AIGatewayRoute with token tracking — llmRequestCosts tells the gateway to
+# parse token counts from the LLM response's "usage" block and store them
+# as Envoy metadata. The rate limiter reads these metadata keys.
+
+apiVersion: aigateway.envoyproxy.io/v1alpha1
+kind: AIGatewayRoute
+metadata:
+  name: token-ratelimit
+spec:
+  parentRefs:
+    - name: token-ratelimit
+      kind: Gateway
+  rules:
+    - matches:
+        - headers:
+            - type: Exact
+              name: x-ai-eg-model
+              value: gpt-4o-mini
+      backendRefs:
+        - name: openai-backend
+  llmRequestCosts:
+    - metadataKey: llm_input_token
+      type: InputToken
+    - metadataKey: llm_output_token
+      type: OutputToken
+    - metadataKey: llm_total_token
+      type: TotalToken
